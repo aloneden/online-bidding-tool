@@ -14,7 +14,7 @@ services:
         sync: false
       - key: SECRET_KEY
         generateValue: true
-    disks:
-      - name: auction-data
-        mountPath: /var/data
-        sizeGB: 1
+    disk:
+      name: auction-data
+      mountPath: /var/data
+      sizeGB: 1
