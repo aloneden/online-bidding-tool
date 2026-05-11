@@ -1,0 +1,20 @@
+services:
+  - type: web
+    name: classroom-auction-tool
+    runtime: python
+    plan: starter
+    buildCommand: ""
+    startCommand: "python3 app.py"
+    envVars:
+      - key: DATA_DIR
+        value: /var/data
+      - key: PUBLIC_BASE_URL
+        sync: false
+      - key: TEACHER_PASSWORD
+        sync: false
+      - key: SECRET_KEY
+        generateValue: true
+    disks:
+      - name: auction-data
+        mountPath: /var/data
+        sizeGB: 1
