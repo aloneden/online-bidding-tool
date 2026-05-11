@@ -4,11 +4,11 @@ A small classroom auction app. The instructor creates auction rounds, puts the g
 
 ## Deploy as a Public Website
 
-The simplest path is Render, because this app can use SQLite on a persistent disk. Render requires a paid web service for persistent disks; the blueprint uses the Starter plan. Do not deploy this SQLite version on a free ephemeral web service, because bids can disappear when the service restarts or spins down.
+The simplest no-payment path is Render's free web service plus Render's free Postgres database. Free Render Postgres databases expire after 30 days, so this is good for a class, demo, or short-running teaching tool. For long-term use across a semester, move to a paid persistent database later.
 
 1. Push this repository to GitHub.
 2. Go to Render and create a new **Blueprint** from the repository.
-3. Render will read `render.yaml` and create the web service plus a persistent disk mounted at `/var/data`.
+3. Render will read `render.yaml` and create a free web service plus a free Postgres database.
 4. Set these environment variables in Render:
    - `TEACHER_PASSWORD`: the password you will use to create rounds and view the round list.
    - `PUBLIC_BASE_URL`: your Render URL, for example `https://classroom-auction-tool.onrender.com`.
@@ -35,7 +35,7 @@ For local testing with a teacher password:
 TEACHER_PASSWORD=change-me python3 app.py
 ```
 
-If you host the app somewhere other than Render, set `PUBLIC_BASE_URL` so generated links and QR codes use the reachable public address:
+If you host the app somewhere other than Render, set `PUBLIC_BASE_URL` so generated links and QR codes use the reachable public address. If you provide `DATABASE_URL`, the app uses Postgres. Without it, the app stores data in local SQLite.
 
 ```bash
 PUBLIC_BASE_URL=https://your-host.example python3 app.py
@@ -54,6 +54,6 @@ PUBLIC_BASE_URL=https://your-host.example python3 app.py
 
 - Each round has a separate student code and a separate teacher dashboard link.
 - If a student submits again with the same name in the same round, the app updates their previous bid.
-- Data is stored in `data/auctions.sqlite3` locally, or in `DATA_DIR/auctions.sqlite3` when `DATA_DIR` is set.
+- Data is stored in Render Postgres when `DATABASE_URL` is set. Locally, data is stored in `data/auctions.sqlite3`, or in `DATA_DIR/auctions.sqlite3` when `DATA_DIR` is set.
 - On a public deployment, set `TEACHER_PASSWORD` so only you can create rounds and see the round list.
 - This is designed for classroom use, not for high-stakes production auctions.
