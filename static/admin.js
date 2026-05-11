@@ -26,10 +26,15 @@ function textCell(text, className = "") {
 
 function renderResults(data) {
   const summary = data.summary;
+  const collectsValues = Boolean(data.auction.collect_values);
   document.getElementById("stat-count").textContent = summary.count;
   document.getElementById("stat-high-bid").textContent = amount(summary.highest_bid);
+  document.getElementById("stat-payment").textContent = amount(summary.payment);
   document.getElementById("stat-winner").textContent = summary.winner_name || "—";
   document.getElementById("stat-winner-value").textContent = amount(summary.winner_value);
+  document.getElementById("stat-winner-utility").textContent = amount(summary.winner_utility);
+  document.getElementById("stat-winner-value").closest("div").hidden = !collectsValues;
+  document.getElementById("stat-winner-utility").closest("div").hidden = !collectsValues;
 
   const winnerNote = document.getElementById("winner-note");
   if (!summary.count) {
@@ -38,17 +43,21 @@ function renderResults(data) {
   } else if (summary.winner_count > 1) {
     winnerNote.textContent = `${summary.winner_count} students are tied for the highest bid at ${amount(summary.highest_bid)}.`;
     winnerNote.className = "winner-note warning";
+  } else if (collectsValues) {
+    winnerNote.textContent = `${summary.winner_name} wins this ${data.auction.auction_type_label.toLowerCase()} auction, pays ${amount(summary.payment)}, and has utility ${amount(summary.winner_utility)}.`;
+    winnerNote.className = "winner-note";
   } else {
-    winnerNote.textContent = `${summary.winner_name} is currently highest with a bid of ${amount(summary.winner_bid)} and a value of ${amount(summary.winner_value)}.`;
+    winnerNote.textContent = `${summary.winner_name} wins this ${data.auction.auction_type_label.toLowerCase()} auction and pays ${amount(summary.payment)}.`;
     winnerNote.className = "winner-note";
   }
 
+  document.getElementById("value-heading").hidden = !collectsValues;
   const tbody = document.getElementById("bids-body");
   tbody.replaceChildren();
   if (!data.bids.length) {
     const row = document.createElement("tr");
     const cell = document.createElement("td");
-    cell.colSpan = 5;
+    cell.colSpan = collectsValues ? 4 : 3;
     cell.className = "empty-row";
     cell.textContent = "No bids yet.";
     row.append(cell);
@@ -57,13 +66,11 @@ function renderResults(data) {
     for (const bid of data.bids) {
       const row = document.createElement("tr");
       if (bid.is_highest) row.className = "highest";
-      row.append(
-        textCell(bid.name, "name-cell"),
-        textCell(amount(bid.value), "number-cell"),
-        textCell(amount(bid.bid), "number-cell"),
-        textCell(amount(bid.surplus), bid.surplus < 0 ? "number-cell negative" : "number-cell"),
-        textCell(timeLabel(bid.updated_at))
-      );
+      row.append(textCell(bid.name, "name-cell"));
+      if (collectsValues) {
+        row.append(textCell(amount(bid.value), "number-cell"));
+      }
+      row.append(textCell(amount(bid.bid), "number-cell"), textCell(timeLabel(bid.updated_at)));
       tbody.append(row);
     }
   }

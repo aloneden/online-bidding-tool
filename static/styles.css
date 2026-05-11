@@ -50,6 +50,7 @@ h2 {
 
 button,
 input,
+select,
 textarea {
   font: inherit;
 }
@@ -175,6 +176,7 @@ label span {
 }
 
 input,
+select,
 textarea {
   width: 100%;
   border: 1px solid var(--border);
@@ -191,6 +193,7 @@ textarea {
 }
 
 input:focus,
+select:focus,
 textarea:focus {
   border-color: rgba(15, 123, 102, 0.65);
   box-shadow: 0 0 0 4px rgba(15, 123, 102, 0.12);
@@ -307,10 +310,6 @@ tr.highest td {
   font-variant-numeric: tabular-nums;
 }
 
-.negative {
-  color: var(--danger);
-}
-
 .empty,
 .empty-row {
   padding: 28px;
@@ -343,7 +342,7 @@ tr.highest td {
 
 .stats {
   display: grid;
-  grid-template-columns: repeat(4, minmax(120px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
   gap: 10px;
   margin-bottom: 12px;
 }

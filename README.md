@@ -44,9 +44,11 @@ PUBLIC_BASE_URL=https://your-host.example python3 app.py
 ## Classroom Flow
 
 1. Create a new round from the teacher dashboard.
+   - Choose first-price or second-price.
+   - Choose whether students submit real values or bids only.
 2. Put the QR code, or the student link, on your slide.
-3. Students enter their name, real value, and bid.
-4. Watch the results update live on the teacher dashboard.
+3. Students enter their name and bid. If the round collects values, they also enter their real value.
+4. Watch the results update live on the teacher dashboard, including the winner, payment, and winner utility when values are collected.
 5. Close bidding when the round is over.
 6. Export the CSV if you want the raw data.
 

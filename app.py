@@ -65,6 +65,61 @@ def db_execute(conn: Any, sql: str, params: tuple[Any, ...] = ()) -> Any:
     return conn.execute(adapt_sql(sql), params)
 
 
+def column_exists(conn: Any, table: str, column: str) -> bool:
+    if is_postgres():
+        row = db_execute(
+            conn,
+            """
+            SELECT 1
+            FROM information_schema.columns
+            WHERE table_name = ? AND column_name = ?
+            """,
+            (table, column),
+        ).fetchone()
+        return row is not None
+    rows = db_execute(conn, f"PRAGMA table_info({table})").fetchall()
+    return any(row["name"] == column for row in rows)
+
+
+def migrate_bids_value_nullable(conn: Any) -> None:
+    if is_postgres():
+        db_execute(conn, "ALTER TABLE bids ALTER COLUMN value DROP NOT NULL")
+        return
+
+    rows = db_execute(conn, "PRAGMA table_info(bids)").fetchall()
+    value_column = next((row for row in rows if row["name"] == "value"), None)
+    if not value_column or not value_column["notnull"]:
+        return
+
+    db_execute(conn, "ALTER TABLE bids RENAME TO bids_old")
+    db_execute(
+        conn,
+        """
+        CREATE TABLE bids (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            auction_id INTEGER NOT NULL,
+            name TEXT NOT NULL,
+            name_key TEXT NOT NULL,
+            value REAL,
+            bid REAL NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE (auction_id, name_key),
+            FOREIGN KEY (auction_id) REFERENCES auctions(id) ON DELETE CASCADE
+        )
+        """,
+    )
+    db_execute(
+        conn,
+        """
+        INSERT INTO bids (id, auction_id, name, name_key, value, bid, created_at, updated_at)
+        SELECT id, auction_id, name, name_key, value, bid, created_at, updated_at
+        FROM bids_old
+        """,
+    )
+    db_execute(conn, "DROP TABLE bids_old")
+
+
 def init_db() -> None:
     if not is_postgres():
         DB_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -79,6 +134,8 @@ def init_db() -> None:
                     admin_token TEXT NOT NULL UNIQUE,
                     title TEXT NOT NULL,
                     instructions TEXT NOT NULL DEFAULT '',
+                    auction_type TEXT NOT NULL DEFAULT 'first_price',
+                    collect_values INTEGER NOT NULL DEFAULT 1,
                     created_at TEXT NOT NULL,
                     closed INTEGER NOT NULL DEFAULT 0
                 )
@@ -92,7 +149,7 @@ def init_db() -> None:
                     auction_id INTEGER NOT NULL REFERENCES auctions(id) ON DELETE CASCADE,
                     name TEXT NOT NULL,
                     name_key TEXT NOT NULL,
-                    value DOUBLE PRECISION NOT NULL,
+                    value DOUBLE PRECISION,
                     bid DOUBLE PRECISION NOT NULL,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
@@ -111,6 +168,8 @@ def init_db() -> None:
                     admin_token TEXT NOT NULL UNIQUE,
                     title TEXT NOT NULL,
                     instructions TEXT NOT NULL DEFAULT '',
+                    auction_type TEXT NOT NULL DEFAULT 'first_price',
+                    collect_values INTEGER NOT NULL DEFAULT 1,
                     created_at TEXT NOT NULL,
                     closed INTEGER NOT NULL DEFAULT 0
                 )
@@ -124,7 +183,7 @@ def init_db() -> None:
                     auction_id INTEGER NOT NULL,
                     name TEXT NOT NULL,
                     name_key TEXT NOT NULL,
-                    value REAL NOT NULL,
+                    value REAL,
                     bid REAL NOT NULL,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
@@ -133,6 +192,11 @@ def init_db() -> None:
                 )
                 """,
             )
+        if not column_exists(conn, "auctions", "auction_type"):
+            db_execute(conn, "ALTER TABLE auctions ADD COLUMN auction_type TEXT NOT NULL DEFAULT 'first_price'")
+        if not column_exists(conn, "auctions", "collect_values"):
+            db_execute(conn, "ALTER TABLE auctions ADD COLUMN collect_values INTEGER NOT NULL DEFAULT 1")
+        migrate_bids_value_nullable(conn)
         db_execute(conn, "CREATE INDEX IF NOT EXISTS idx_bids_auction ON bids(auction_id)")
 
 
@@ -144,9 +208,18 @@ def new_token(length: int = 22) -> str:
     return "".join(secrets.choice(TOKEN_ALPHABET) for _ in range(length))
 
 
-def create_auction(title: str, instructions: str) -> Any:
+def auction_type_label(auction_type: str) -> str:
+    return "Second-price" if auction_type == "second_price" else "First-price"
+
+
+def auction_collects_values(auction: Any) -> bool:
+    return bool(auction["collect_values"])
+
+
+def create_auction(title: str, instructions: str, auction_type: str, collect_values: bool) -> Any:
     title = title.strip() or "Auction round"
     instructions = instructions.strip()
+    auction_type = auction_type if auction_type in {"first_price", "second_price"} else "first_price"
     with connect() as conn:
         for _ in range(20):
             code = new_code()
@@ -155,16 +228,17 @@ def create_auction(title: str, instructions: str) -> Any:
                 db_execute(
                     conn,
                     """
-                    INSERT INTO auctions (code, admin_token, title, instructions, created_at)
-                    VALUES (?, ?, ?, ?, ?)
+                    INSERT INTO auctions (code, admin_token, title, instructions, auction_type, collect_values, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (code, admin_token, title, instructions, now_iso()),
+                    (code, admin_token, title, instructions, auction_type, 1 if collect_values else 0, now_iso()),
                 )
                 conn.commit()
                 return get_auction_by_token(admin_token, conn)
             except Exception as exc:
-                if not exc.__class__.__name__.endswith("IntegrityError"):
+                if exc.__class__.__name__ not in {"IntegrityError", "UniqueViolation"}:
                     raise
+                conn.rollback()
                 continue
     raise RuntimeError("Could not create a unique auction code")
 
@@ -224,12 +298,19 @@ def auction_payload(auction: Any, base_url: str) -> dict[str, Any]:
     bids = get_bids(auction["id"])
     highest_bid = bids[0]["bid"] if bids else None
     winners = [bid for bid in bids if bid["bid"] == highest_bid] if bids else []
+    payment = None
+    if bids:
+        if auction["auction_type"] == "second_price":
+            payment = bids[1]["bid"] if len(bids) > 1 else 0
+        else:
+            payment = highest_bid
+    winner_value = winners[0]["value"] if winners and auction_collects_values(auction) else None
+    winner_utility = winner_value - payment if winner_value is not None and payment is not None and len(winners) == 1 else None
     bid_payload = [
         {
             "name": bid["name"],
             "value": bid["value"],
             "bid": bid["bid"],
-            "surplus": bid["value"] - bid["bid"],
             "created_at": bid["created_at"],
             "updated_at": bid["updated_at"],
             "is_highest": highest_bid is not None and bid["bid"] == highest_bid,
@@ -242,6 +323,9 @@ def auction_payload(auction: Any, base_url: str) -> dict[str, Any]:
             "code": auction["code"],
             "closed": bool(auction["closed"]),
             "instructions": auction["instructions"],
+            "auction_type": auction["auction_type"],
+            "auction_type_label": auction_type_label(auction["auction_type"]),
+            "collect_values": auction_collects_values(auction),
             "created_at": auction["created_at"],
             "student_url": f"{base_url}/auction/{auction['code']}",
             "admin_url": f"{base_url}/admin/{auction['admin_token']}",
@@ -249,10 +333,12 @@ def auction_payload(auction: Any, base_url: str) -> dict[str, Any]:
         "summary": {
             "count": len(bids),
             "highest_bid": highest_bid,
+            "payment": payment,
             "winner_count": len(winners),
             "winner_name": winners[0]["name"] if winners else None,
-            "winner_value": winners[0]["value"] if winners else None,
+            "winner_value": winner_value,
             "winner_bid": winners[0]["bid"] if winners else None,
+            "winner_utility": winner_utility,
         },
         "bids": bid_payload,
     }
@@ -378,6 +464,7 @@ def teacher_home(base_url: str) -> bytes:
                 <div class="subtle">Code {escape(auction['code'])}</div>
               </td>
               <td>{status_badge(bool(auction['closed']))}</td>
+              <td>{escape(auction_type_label(auction['auction_type']))}</td>
               <td>{auction['bid_count']}</td>
               <td>{format_amount(auction['high_bid'])}</td>
               <td>{escape(format_datetime(auction['created_at']))}</td>
@@ -392,6 +479,7 @@ def teacher_home(base_url: str) -> bytes:
               <tr>
                 <th>Round</th>
                 <th>Status</th>
+                <th>Type</th>
                 <th>Bids</th>
                 <th>High bid</th>
                 <th>Created</th>
@@ -430,6 +518,20 @@ def teacher_home(base_url: str) -> bytes:
             <span>Instructions shown to students</span>
             <textarea name="instructions" rows="4" placeholder="Enter your private value and the bid you want to submit."></textarea>
           </label>
+          <label>
+            <span>Auction format</span>
+            <select name="auction_type">
+              <option value="first_price">First-price auction</option>
+              <option value="second_price">Second-price auction</option>
+            </select>
+          </label>
+          <label>
+            <span>Value submission</span>
+            <select name="collect_values">
+              <option value="1">Students submit real values</option>
+              <option value="0">Students submit bids only</option>
+            </select>
+          </label>
           <button class="button primary" type="submit">Create round</button>
         </form>
       </section>
@@ -462,6 +564,8 @@ def admin_page(auction: Any, base_url: str) -> bytes:
         <h1>{escape(auction['title'])}</h1>
         <div class="top-meta">
           {status_badge(bool(auction['closed']))}
+          <span>{escape(auction_type_label(auction['auction_type']))}</span>
+          <span>{'Values collected' if auction_collects_values(auction) else 'Bids only'}</span>
           <span>Student code {escape(auction['code'])}</span>
         </div>
       </div>
@@ -513,12 +617,20 @@ def admin_page(auction: Any, base_url: str) -> bytes:
             <strong id="stat-high-bid">—</strong>
           </div>
           <div>
-            <span>Highest bidder</span>
+            <span>Payment</span>
+            <strong id="stat-payment">—</strong>
+          </div>
+          <div>
+            <span>Winner</span>
             <strong id="stat-winner">—</strong>
           </div>
           <div>
             <span>Winner value</span>
             <strong id="stat-winner-value">—</strong>
+          </div>
+          <div>
+            <span>Winner utility</span>
+            <strong id="stat-winner-utility">—</strong>
           </div>
         </div>
         <div id="winner-note" class="winner-note"></div>
@@ -527,9 +639,8 @@ def admin_page(auction: Any, base_url: str) -> bytes:
             <thead>
               <tr>
                 <th>Name</th>
-                <th>Value</th>
+                <th id="value-heading">Value</th>
                 <th>Bid</th>
-                <th>Value − bid</th>
                 <th>Updated</th>
               </tr>
             </thead>
@@ -565,7 +676,17 @@ def student_page(
     instructions = (
         f'<p class="student-instructions">{escape(auction["instructions"])}</p>'
         if auction["instructions"]
-        else '<p class="student-instructions">Enter your private value and your bid for this round.</p>'
+        else '<p class="student-instructions">Enter your bid for this round.</p>'
+    )
+    value_field = (
+        f"""
+          <label>
+            <span>Real value</span>
+            <input name="value" type="number" required min="0" step="0.01" inputmode="decimal" value="{escape(values.get('value', ''))}">
+          </label>
+        """
+        if auction_collects_values(auction)
+        else ""
     )
     if closed and error:
         form = ""
@@ -580,10 +701,7 @@ def student_page(
             <span>Name</span>
             <input name="name" type="text" required maxlength="80" autocomplete="name" value="{escape(values.get('name', ''))}">
           </label>
-          <label>
-            <span>Real value</span>
-            <input name="value" type="number" required min="0" step="0.01" inputmode="decimal" value="{escape(values.get('value', ''))}">
-          </label>
+          {value_field}
           <label>
             <span>Bid</span>
             <input name="bid" type="number" required min="0" step="0.01" inputmode="decimal" value="{escape(values.get('bid', ''))}">
@@ -621,7 +739,7 @@ def not_found() -> bytes:
 def csv_for_auction(auction: Any) -> bytes:
     output = io.StringIO()
     writer = csv.writer(output)
-    writer.writerow(["name", "value", "bid", "surplus", "created_at", "updated_at", "highest_bid"])
+    writer.writerow(["name", "value", "bid", "created_at", "updated_at", "highest_bid"])
     bids = get_bids(auction["id"])
     high_bid = bids[0]["bid"] if bids else None
     for bid in bids:
@@ -630,7 +748,6 @@ def csv_for_auction(auction: Any) -> bytes:
                 bid["name"],
                 bid["value"],
                 bid["bid"],
-                bid["value"] - bid["bid"],
                 bid["created_at"],
                 bid["updated_at"],
                 "yes" if high_bid is not None and bid["bid"] == high_bid else "",
@@ -733,7 +850,12 @@ class AuctionHandler(BaseHTTPRequestHandler):
             if not self.is_teacher_authenticated():
                 self.send_html(login_page(), status=401)
                 return
-            auction = create_auction(form.get("title", ""), form.get("instructions", ""))
+            auction = create_auction(
+                form.get("title", ""),
+                form.get("instructions", ""),
+                form.get("auction_type", "first_price"),
+                form.get("collect_values", "1") == "1",
+            )
             self.redirect(f"/admin/{auction['admin_token']}")
             return
 
@@ -762,7 +884,7 @@ class AuctionHandler(BaseHTTPRequestHandler):
                     raise ValueError("Name is required.")
                 if len(name) > 80:
                     raise ValueError("Name is too long.")
-                value = parse_amount(form.get("value", ""), "Real value")
+                value = parse_amount(form.get("value", ""), "Real value") if auction_collects_values(auction) else None
                 bid = parse_amount(form.get("bid", ""), "Bid")
             except ValueError as exc:
                 self.send_html(student_page(auction, error=str(exc), values=form), status=400)
